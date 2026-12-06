@@ -261,15 +261,18 @@ function Get-ReceiverBrowser([string]$pref) {
 # The profile holds nothing worth keeping, so it is made anew when the port changes.
 function Initialize-ReceiverProfile([string]$profileDir, [int]$receiverPort) {
     $origin = "http://127.0.0.1:$receiverPort"
+    $seed = (Get-Content -Raw (Join-Path $PSScriptRoot 'receiver-preferences.json')).Trim().Replace('{ORIGIN}', $origin)
     $marker = Join-Path $profileDir 'tailmic-origin.txt'
-    if ((Test-Path $marker) -and ((Get-Content -Raw $marker).Trim() -eq $origin)) { return }
-    if (-not $profileDir.StartsWith($Script:DataDir, [System.StringComparison]::OrdinalIgnoreCase)) { throw "unexpected profile folder: $profileDir" }
+    if ((Test-Path $marker) -and ((Get-Content -Raw $marker).Trim() -eq $seed)) { return }
+    $sep = [System.IO.Path]::DirectorySeparatorChar
+    $dataPrefix = [System.IO.Path]::GetFullPath($Script:DataDir).TrimEnd('\', '/') + $sep
+    $fullProfile = [System.IO.Path]::GetFullPath($profileDir)
+    if (-not $fullProfile.StartsWith($dataPrefix, [System.StringComparison]::OrdinalIgnoreCase)) { throw "unexpected profile folder: $profileDir" }
     if (Test-Path $profileDir) { Remove-Item -LiteralPath $profileDir -Recurse -Force -ErrorAction Stop }
     $default = Join-Path $profileDir 'Default'
     New-Item -ItemType Directory -Path $default -Force | Out-Null
-    $seed = (Get-Content -Raw (Join-Path $PSScriptRoot 'receiver-preferences.json')).Trim().Replace('{ORIGIN}', $origin)
     Write-Utf8NoBom (Join-Path $default 'Preferences') $seed
-    Write-Utf8NoBom $marker $origin
+    Write-Utf8NoBom $marker $seed
 }
 
 # True when Windows accounts other than yours (and administrators) may change the
@@ -371,6 +374,11 @@ function Show-SteamMicFormatCheck {
     return $false
 }
 
+function Test-ContainsIgnoreCase([string]$text, [string]$needle) {
+    if (-not $text -or -not $needle) { return $false }
+    return ($text.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+}
+
 function Get-TailMicProcesses {
     $out = @()
     try {
@@ -391,10 +399,12 @@ function Get-TailMicProcesses {
             $cl = [string]$p.CommandLine
             if (-not $cl) { continue }
             if ($p.Name -eq 'node.exe') {
-                if ($cl.Contains($Script:ServerJs)) { $out += $p }
+                # Match this folder's server.js OR any TailMic server using this user's config.json
+                # (so stop also finds a copy started from another folder, or with different drive/path casing).
+                if ((Test-ContainsIgnoreCase $cl $Script:ServerJs) -or (Test-ContainsIgnoreCase $cl $Script:ConfigFile)) { $out += $p }
             } else {
                 foreach ($prof in $profiles) {
-                    if ($cl.Contains($prof)) { $out += $p; break }
+                    if (Test-ContainsIgnoreCase $cl $prof) { $out += $p; break }
                 }
             }
         }

@@ -2,7 +2,6 @@
 # Works from the desktop AND over SSH (then it starts TailMic in your desktop
 # session through the "TailMic" scheduled task). Never waits for a key press.
 param(
-    [switch]$FirstRun,   # used by Setup: show the window normally once
     [switch]$Autostart   # used at login / by the scheduled task: wait for Tailscale
 )
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -151,23 +150,19 @@ $browserArgs = @(
     '--disable-renderer-backgrounding',
     '--disable-backgrounding-occluded-windows'
 ) -join ' '
-$style = 'Minimized'
-if ($FirstRun) { $style = 'Normal' }
 $running = @(Get-TailMicProcesses | Where-Object { $_.Name -eq $browser.Process })
-if ($running.Count -gt 0 -and -not $FirstRun) {
+if ($running.Count -gt 0) {
     Write-Ok 'TailMic receiver window is already open.'
 } else {
-    if ($running.Count -eq 0) {
-        try { Initialize-ReceiverProfile $browser.Profile $receiverPort }
-        catch { Write-Warn2 "Could not prepare the TailMic browser profile ($($_.Exception.Message)). The TailMic window may ask for permission once." }
-        # Left over from TailMic 1.0 (see common.ps1); nothing in them is worth keeping.
-        if (@(Get-TailMicProcesses | Where-Object { $_.Name -ne 'node.exe' }).Count -eq 0) {
-            foreach ($old in $Script:OldBrowserProfiles) {
-                if (Test-Path $old) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }
-            }
+    try { Initialize-ReceiverProfile $browser.Profile $receiverPort }
+    catch { Write-Warn2 "Could not prepare the TailMic browser profile ($($_.Exception.Message)). The TailMic window may ask for permission once." }
+    # Left over from TailMic 1.0 (see common.ps1); nothing in them is worth keeping.
+    if (@(Get-TailMicProcesses | Where-Object { $_.Name -ne 'node.exe' }).Count -eq 0) {
+        foreach ($old in $Script:OldBrowserProfiles) {
+            if (Test-Path $old) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }
         }
     }
-    Start-Process -FilePath $browser.Exe -ArgumentList $browserArgs -WindowStyle $style | Out-Null
+    Start-Process -FilePath $browser.Exe -ArgumentList $browserArgs -WindowStyle Minimized | Out-Null
     Write-Ok "TailMic receiver window opened in $($browser.Name) (minimized; you never need to touch it)."
 }
 

@@ -18,7 +18,13 @@ test('LAN, public, loopback, mDNS and junk are refused', () => {
 test('parseCidr rejects bad input', () => {
   assert.equal(parseCidr('100.64.0.0/33'), null);
   assert.equal(parseCidr('nonsense/8'), null);
+  assert.equal(parseCidr('100.64.0.0/'), null);
+  assert.equal(parseCidr('100.64.0.0/10/20'), null);
+  assert.equal(parseCidr('100.64.0.0/ 10'), null);
+  assert.equal(parseCidr('100.64.0.0/abc'), null);
+  assert.equal(isAllowedAddress('192.168.1.1', ['100.64.0.0/']), false);
   assert.ok(parseCidr('100.64.0.0/10'));
+  assert.ok(parseCidr('100.64.0.1'));
 });
 
 const OFFER = [

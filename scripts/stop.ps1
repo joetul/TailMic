@@ -13,7 +13,7 @@ $left = @()
 for ($i = 0; $i -lt 16; $i++) {
     Start-Sleep -Milliseconds 500
     $left = @(Get-TailMicProcesses)
-    if ($left.Count -eq 0) { break }
+    if ($left.Count -eq 0 -and -not (Get-TailMicHealth)) { break }
 }
 # Anything still running after 8 seconds is closed by force.
 foreach ($p in $left) {

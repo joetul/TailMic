@@ -549,3 +549,57 @@ test('many different refused users do not make the log limiter grow without end'
   L('denied:first@example.com', 'first, forgotten and logged anew');
   assert.equal(lines[lines.length - 1], 'first, forgotten and logged anew');
 });
+
+test('non-object JSON bodies return 400 instead of 500', async () => {
+  const { c, r, close } = await boot();
+  try {
+    for (const raw of ['null', '[]', '123', '"hello"']) {
+      assert.equal((await c('/api/offer', { method: 'POST', body: raw })).status, 400, `offer ${raw}`);
+      assert.equal((await c('/api/test', { method: 'POST', body: raw })).status, 400, `test ${raw}`);
+      assert.equal((await c('/api/hangup', { method: 'POST', body: raw })).status, 400, `hangup ${raw}`);
+      assert.equal((await r('/api/rstatus', { method: 'POST', body: raw })).status, 400, `rstatus ${raw}`);
+    }
+  } finally { close(); }
+});
+
+test('hangup, receiver close, or client disconnect unblocks a waiting /api/test immediately', async () => {
+  // Hangup while /api/test is waiting for the PC window
+  let b = await bootWithCall();
+  try {
+    const t0 = Date.now();
+    const pending = b.c('/api/test', { method: 'POST', body: { id: b.id, action: 'start' } });
+    for (let i = 0; i < 50 && b.tests.length === 0; i++) await wait(20);
+    await b.c('/api/hangup', { method: 'POST', body: { id: b.id } });
+    const res = await pending;
+    assert.equal(res.status, 409);
+    assert.ok(Date.now() - t0 < 2000, 'not stuck until the 8 s test timeout');
+  } finally { b.close(); }
+
+  // Receiver disconnects while /api/test is waiting
+  b = await bootWithCall();
+  try {
+    const t0 = Date.now();
+    const pending = b.c('/api/test', { method: 'POST', body: { id: b.id, action: 'start' } });
+    for (let i = 0; i < 50 && b.tests.length === 0; i++) await wait(20);
+    b.sse.destroy();
+    const res = await pending;
+    assert.equal(res.status, 503);
+    assert.ok(Date.now() - t0 < 2000, 'unblocked as soon as receiver closes');
+  } finally { b.close(); }
+
+  // Client disconnects while /api/test is waiting -> PC told to stop
+  b = await bootWithCall();
+  try {
+    const data = JSON.stringify({ id: b.id, action: 'start' });
+    const creq = http.request({
+      host: '127.0.0.1', port: b.s.clientPort, path: '/api/test', method: 'POST',
+      headers: { 'Tailscale-User-Login': USER, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) },
+    });
+    creq.on('error', () => {});
+    creq.end(data);
+    for (let i = 0; i < 50 && b.tests.length === 0; i++) await wait(20);
+    creq.destroy();
+    for (let i = 0; i < 50 && !b.tests.some((t) => t.action === 'stop'); i++) await wait(20);
+    assert.ok(b.tests.some((t) => t.action === 'stop'), 'PC told to stop when client disappears mid-test');
+  } finally { b.close(); }
+});

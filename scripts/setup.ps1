@@ -228,14 +228,22 @@ Write-Step '6/6  First start'
 # On-demand task so TailMic can be started over SSH (it runs in your desktop session).
 try { Register-TailMicTask; Write-Ok 'Created the "TailMic" scheduled task (used by "TailMic.cmd start" over SSH).' }
 catch { $problems++; Write-Bad "Could not create the TailMic scheduled task: $($_.Exception.Message)" }
+# Restart if TailMic is already running so updated settings (allowed user, ports, browser) take effect.
+if ((Get-TailMicHealth) -or (@(Get-TailMicProcesses).Count -gt 0)) {
+    Write-Host '   Restarting TailMic so the new settings take effect...'
+    & (Join-Path $PSScriptRoot 'stop.ps1')
+}
 Write-Host '   Starting TailMic. A small "TailMic (PC)" window opens minimized; you never need to touch it.'
-& (Join-Path $PSScriptRoot 'start.ps1') -FirstRun
+& (Join-Path $PSScriptRoot 'start.ps1')
 if ($LASTEXITCODE -ne 0) { $problems++ }
 Write-Host ''
 # Yes by default the first time; when Setup is run again, the default is what you chose before.
-$autoDefault = $firstTime -or (Test-Path (Get-AutostartShortcut))
+$hadAutostart = Test-Path (Get-AutostartShortcut)
+$autoDefault = $firstTime -or $hadAutostart
 if (Ask-YesNo '   Start TailMic automatically when you log in to Windows?' $autoDefault) {
     & (Join-Path $PSScriptRoot 'autostart.ps1') -Enable
+} elseif ($hadAutostart) {
+    & (Join-Path $PSScriptRoot 'autostart.ps1') -Disable
 } else {
     Write-Host '   OK. You can turn it on later with Autostart-On.cmd'
 }

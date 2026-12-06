@@ -64,10 +64,13 @@ export function parseIP(addr) {
 /** Parse "a.b.c.d/len" or "x::/len". Returns {v, net, bits} or null. */
 export function parseCidr(cidr) {
   if (typeof cidr !== 'string') return null;
-  const [addr, lenStr] = cidr.trim().split('/');
+  const parts = cidr.trim().split('/');
+  if (parts.length > 2) return null;
+  const [addr, lenStr] = parts;
   const ip = parseIP(addr);
   if (!ip) return null;
   const width = ip.v === 4 ? 32 : 128;
+  if (lenStr !== undefined && !/^\d+$/.test(lenStr)) return null;
   const bits = lenStr === undefined ? width : Number(lenStr);
   if (!Number.isInteger(bits) || bits < 0 || bits > width) return null;
   const shift = BigInt(width - bits);
@@ -199,7 +202,7 @@ export function mungeOpus(sdp, { maxaveragebitrate = 128000, ptime = 10 } = {}) 
     if (pIdx >= 0) lines[pIdx] = `a=ptime:${ptime}`;
     else {
       const f = lines.findIndex((l, i) => i > mStart && i < mEnd && l.startsWith(`a=fmtp:${pt} `));
-      lines.splice(f + 1, 0, `a=ptime:${ptime}`);
+      if (f >= 0) lines.splice(f + 1, 0, `a=ptime:${ptime}`);
     }
   }
   return lines.join('\r\n') + '\r\n';

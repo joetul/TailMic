@@ -182,7 +182,11 @@ function readJson(req, res) {
     req.on('end', () => {
       if (over) return;
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return reject(Object.assign(new Error('bad json'), { status: 400 }));
+        }
+        resolve(parsed);
       } catch {
         reject(Object.assign(new Error('bad json'), { status: 400 }));
       }
@@ -296,6 +300,7 @@ export function createTailMic(cfg, { onQuit = () => {} } = {}) {
       if (state.session) {
         sse('hangup', { id: state.session.id, reason: 'replaced' });
         state.session.pending?.resolve({ status: 409, body: { error: 'replaced' } });
+        state.session.test?.resolve({ status: 409, body: { error: 'replaced', message: 'Another client took over the call.' } });
       }
       const id = crypto.randomUUID();
       const session = { id, user, pending: null, since: Date.now() };
@@ -356,6 +361,13 @@ export function createTailMic(cfg, { onQuit = () => {} } = {}) {
       log(`test: ${user} listens to what the game hears, session=${s.id.slice(0, 8)}`);
       const waiting = {};
       let timer;
+      let gone = false;
+      const onClose = () => {
+        if (res.writableEnded) return;
+        gone = true;
+        waiting.resolve?.({ status: 499, body: { error: 'client_gone' } });
+      };
+      res.on('close', onClose);
       const result = await new Promise((resolve) => {
         waiting.resolve = resolve;
         s.test = waiting;
@@ -363,7 +375,12 @@ export function createTailMic(cfg, { onQuit = () => {} } = {}) {
         timer = setTimeout(() => resolve({ status: 504, body: { error: 'receiver_timeout', message: 'The PC did not start the test in time.' } }), TEST_TIMEOUT_MS);
       });
       clearTimeout(timer);
+      res.off('close', onClose);
       if (s.test === waiting) s.test = null;
+      if (gone || res.destroyed) {
+        if (state.session === s) sse('test', { id: s.id, action: 'stop' });
+        return;
+      }
       // If the PC did not confirm, make sure it is not left listening.
       if (result.status !== 200 && state.session === s) sse('test', { id: s.id, action: 'stop' });
       return sendJson(res, result.status, result.body);
@@ -375,6 +392,7 @@ export function createTailMic(cfg, { onQuit = () => {} } = {}) {
       if (state.session && body.id === state.session.id && state.session.user === user) {
         log(`hangup from ${user} session=${String(body.id).slice(0, 8)}`);
         state.session.pending?.resolve({ status: 409, body: { error: 'hung_up' } });
+        state.session.test?.resolve({ status: 409, body: { error: 'hung_up', message: 'The call ended.' } });
         sse('hangup', { id: body.id, reason: 'client' });
         state.session = null;
       }
@@ -455,6 +473,7 @@ export function createTailMic(cfg, { onQuit = () => {} } = {}) {
       log('stop requested: closing the receiver window and the server');
       if (state.session) {
         state.session.pending?.resolve({ status: 503, body: { error: 'receiver_offline', message: 'TailMic was stopped on the PC.' } });
+        state.session.test?.resolve({ status: 503, body: { error: 'receiver_offline', message: 'TailMic was stopped on the PC.' } });
         state.session = null;
       }
       const hadWindow = sse('quit', {});
@@ -492,6 +511,8 @@ export function createTailMic(cfg, { onQuit = () => {} } = {}) {
         if (state.receiver === rec) {
           state.receiver = null;
           state.receiverStatus = { ...state.receiverStatus, state: 'offline', testing: false, needsPermission: false };
+          state.session?.pending?.resolve({ status: 503, body: { error: 'receiver_offline', message: 'The TailMic window on the PC closed.' } });
+          state.session?.test?.resolve({ status: 503, body: { error: 'receiver_offline', message: 'The TailMic window on the PC closed.' } });
           log('receiver disconnected');
         }
       });
@@ -543,6 +564,7 @@ export function createTailMic(cfg, { onQuit = () => {} } = {}) {
       try { body = await readJson(req, res); } catch (e) { return sendJson(res, e.status || 400, { error: e.message }); }
       if (state.session && state.session.id === body.id && !state.session.pending) {
         log(`PC ended session=${String(body.id).slice(0, 8)}`);
+        state.session.test?.resolve({ status: 409, body: { error: 'call_ended', message: 'The call ended.' } });
         state.session = null;
       }
       return sendJson(res, 200, { ok: true });

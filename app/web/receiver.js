@@ -26,6 +26,7 @@ let sinkLabel = '';
 let sinkApplied = false;
 let pc = null;
 let sessionId = null;
+let incomingStream = null; // audio stream from the current call; attached only once sinkApplied is true
 let events = null;
 let lastReported = '';
 let returnSender = null; // sends audio back to the client; has no track (sends nothing) except during a test
@@ -154,7 +155,20 @@ async function refreshDevice() {
   if (permOk) await findDevice();
 }
 
-async function findDevice() {
+let finding = null;
+let findAgain = false;
+function findDevice() {
+  if (finding) { findAgain = true; return finding; }
+  finding = (async () => {
+    do {
+      findAgain = false;
+      await doFindDevice();
+    } while (findAgain && !finished);
+  })().finally(() => { finding = null; });
+  return finding;
+}
+
+async function doFindDevice() {
   if (finished) return;
   const devs = (await navigator.mediaDevices.enumerateDevices())
     .filter((d) => d.kind === 'audiooutput' && d.deviceId !== 'default' && d.deviceId !== 'communications');
@@ -183,7 +197,8 @@ async function findDevice() {
       await audio.setSinkId(sinkId);
       sinkApplied = true;
       audio.muted = false;
-      // The device came back (e.g. Steam restarted) during a call: resume playing.
+      // The device came back (e.g. Steam restarted) or became ready after ontrack: attach and resume.
+      if (incomingStream && audio.srcObject !== incomingStream) audio.srcObject = incomingStream;
       if (audio.srcObject && audio.paused) audio.play().catch(() => {});
     } catch (e) {
       audio.muted = true;
@@ -268,6 +283,7 @@ function closePc(reason = '', problem = false) {
     pc = null;
   }
   sessionId = null;
+  incomingStream = null;
   returnSender = null;
   audio.srcObject = null;
   ui.user.textContent = ui.route.textContent = ui.rtt.textContent = ui.buf.textContent = ui.lost.textContent = '-';
@@ -306,8 +322,10 @@ async function onOffer(d) {
   const peer = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', rtcpMuxPolicy: 'require' });
   pc = peer;
   peer.ontrack = (ev) => {
-    if (pc !== peer || !sinkApplied) return; // never play a stale call, never play to the wrong device
-    audio.srcObject = ev.streams[0] || new MediaStream([ev.track]);
+    if (pc !== peer) return; // never play a stale call
+    incomingStream = ev.streams[0] || new MediaStream([ev.track]);
+    if (!sinkApplied) return; // never play to the wrong device; findDevice() attaches it once ready
+    audio.srcObject = incomingStream;
     audio.play().catch((e) => setStatus('bad', 'Playback blocked', e.message, true));
   };
   peer.onconnectionstatechange = () => {

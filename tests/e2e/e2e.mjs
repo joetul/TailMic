@@ -798,6 +798,56 @@ await run('wrong Tailscale user is refused', { allowedUsers: ['someone-else@exam
   assert.equal(noHeader.status, 403);
 });
 
+await run('disconnecting mid-tone-check unlocks controls immediately without waiting for sleep', TEST_CFG, async (t) => {
+  const { receiver, client } = t;
+  await ready(t);
+  await client.click('#connect');
+  await connected(client);
+  await waitFor(client, () => !document.getElementById('testTone').disabled);
+  await receiver.evaluate(() => { window.__loop = 1; });
+  await client.click('#testTone');
+  await waitFor(client, () => document.getElementById('mic').disabled);
+  const t0 = Date.now();
+  await client.click('#connect'); // Disconnect mid-tone-check
+  await waitFor(client, () => !document.getElementById('mic').disabled, null, 2000);
+  const elapsed = Date.now() - t0;
+  console.log(`  mic re-enabled in ${elapsed} ms`);
+  assert.ok(elapsed < 800, `expected immediate cleanup, took ${elapsed} ms`);
+  await waitFor(receiver, () => window.__liveTracks() === 0 && window.tailmic.status === 'Ready');
+}, WITH_STEAM_MIC);
+
+await run('receiver attaches incoming audio when output device appears after ontrack', TEST_CFG, async (t) => {
+  const { receiver, client } = t;
+  await ready(t);
+  await receiver.evaluate(() => {
+    // Simulate the output device disappearing right as setRemoteDescription fires ontrack.
+    const orig = RTCPeerConnection.prototype.setRemoteDescription;
+    RTCPeerConnection.prototype.setRemoteDescription = async function (desc) {
+      RTCPeerConnection.prototype.setRemoteDescription = orig;
+      window.__hideOutputs = true;
+      navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+      await new Promise((r) => setTimeout(r, 150));
+      return orig.call(this, desc);
+    };
+  });
+  await client.click('#connect');
+  await connected(client);
+  // While the output device is missing, audio must NOT be attached or unmuted.
+  const whileMissing = await receiver.evaluate(() => ({ hasSrc: !!document.getElementById('audio').srcObject, muted: document.getElementById('audio').muted }));
+  assert.deepEqual(whileMissing, { hasSrc: false, muted: true }, 'never plays while output device is missing');
+  // Output device comes back: the saved incomingStream is attached and starts playing.
+  await receiver.evaluate(() => {
+    window.__hideOutputs = false;
+    navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
+  });
+  await waitFor(receiver, () => {
+    const a = document.getElementById('audio');
+    return !!a.srcObject && !a.muted && !a.paused && window.tailmic.status === 'Connected';
+  }, null, 10000);
+  await waitFor(receiver, () => (window.tailmic.stats.packetsReceived || 0) > 20);
+  console.log('  recovered after ontrack raced with missing output device');
+});
+
 // UI screenshots for a human look.
 await run('screenshots', { allowedCidrs: LAB_CIDRS, outputDeviceMatch: FAKE_OUTPUT }, async ({ receiver, client }) => {
   await waitFor(receiver, () => window.tailmic.status === 'Ready');

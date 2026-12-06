@@ -472,7 +472,7 @@ async function stats() {
   report.forEach((s) => { if (s.type === 'outbound-rtp' && s.kind === 'audio') out = s; });
   if (out) {
     const now = out.timestamp;
-    if (last) {
+    if (last && now > last.t) {
       const kbps = ((out.bytesSent - last.bytes) * 8) / (now - last.t);
       const pps = ((out.packetsSent - last.packets) * 1000) / (now - last.t);
       ui.rate.textContent = `${Math.round(kbps)} kbit/s, ${Math.round(pps)} packets/s`;
@@ -520,7 +520,14 @@ function stop(sendHangup) {
 const TEST_RECORD_S = 5;
 const FORMAT_FIX = 'Fix on the PC: Settings → System → Sound → More sound settings → Recording tab → "Microphone (Steam Streaming Microphone)" → Properties → Advanced. '
   + 'Set Default Format to exactly what "TailMic.cmd status" prints for the Speakers half, for example "2 channel, 32 bit, 48000 Hz" (channels, bits and Hz must all match). Then restart TailMic and the game.';
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function waitTest(t, ms) {
+  if (t.aborted || test !== t) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => { clearTimeout(timer); if (t.stop === done) t.stop = null; resolve(); };
+    const timer = setTimeout(done, ms);
+    t.stop = done;
+  });
+}
 
 // A finished test's note ("That is what the game hears...", "Tone check passed...")
 // makes way for the usual hint after this long. A problem (red) stays until the
@@ -600,7 +607,7 @@ async function testRecord(t, back) {
   rec.start();
   for (let left = TEST_RECORD_S; left > 0; left--) {
     setTestMsg(`Recording what the game hears. Talk now... ${left}`);
-    await sleep(1000);
+    await waitTest(t, 1000);
     t.check();
   }
   rec.stop();
@@ -658,14 +665,15 @@ async function testTone(t, back) {
   await sender.replaceTrack(out.stream.getAudioTracks()[0]);
   t.check();
   setTestMsg('Sending a test tone through the PC. The game hears a beep for about 3 seconds...');
-  await sleep(1200); // let the tone travel to the PC and back
+  await waitTest(t, 1200); // let the tone travel to the PC and back
+  t.check();
   const spectrum = new Float32Array(an.frequencyBinCount);
   const seen = [];
   for (let i = 0; i < 20; i++) {
     t.check();
     an.getFloatFrequencyData(spectrum);
     seen.push(peakFrequency(spectrum, soundCtx.sampleRate, an.fftSize));
-    await sleep(100);
+    await waitTest(t, 100);
   }
   t.check();
   const result = classifyTone(seen);

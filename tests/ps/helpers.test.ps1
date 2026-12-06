@@ -88,7 +88,15 @@ Check 'profile: made anew when the port changes' @((Test-Path (Join-Path $prof '
 $refused = $false
 try { Initialize-ReceiverProfile (Join-Path ([System.IO.Path]::GetTempPath()) "not-tailmic-$PID") 8471 } catch { $refused = $true }
 Check 'profile: refuses to touch a folder outside TailMic''s own' $refused $true
+$refusedSibling = $false
+try { Initialize-ReceiverProfile ($Script:DataDir + '-other') 8471 } catch { $refusedSibling = $true }
+Check 'profile: refuses a sibling folder with a shared prefix' $refusedSibling $true
+'browser state' | Set-Content (Join-Path $prof 'kept2.txt')
+'old-marker-from-earlier-version' | Set-Content (Join-Path $prof 'tailmic-origin.txt')
+Initialize-ReceiverProfile $prof 9000
+Check 'profile: rebuilt when the preferences template marker changes' (Test-Path (Join-Path $prof 'kept2.txt')) $false
 Check 'old (1.0) profiles are still closed by stop' (@($Script:OldBrowserProfiles | ForEach-Object { Split-Path -Leaf $_ })) @('chrome-profile', 'edge-profile')
+Check 'process match: case-insensitive path matching' @((Test-ContainsIgnoreCase 'node.exe "c:\tailmic\app\server.js"' 'C:\TailMic\app\server.js'), (Test-ContainsIgnoreCase 'node.exe "other.js"' 'C:\TailMic\app\server.js')) @($true, $false)
 
 # ---- another Chromium-based browser on the PC, named by its path in the settings
 $brave = Join-Path (Join-Path $env:LOCALAPPDATA 'Brave Software') 'Brave.exe'
