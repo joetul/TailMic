@@ -603,3 +603,14 @@ test('hangup, receiver close, or client disconnect unblocks a waiting /api/test 
     assert.ok(b.tests.some((t) => t.action === 'stop'), 'PC told to stop when client disappears mid-test');
   } finally { b.close(); }
 });
+
+test('the PC window is told the address to open on the client', async () => {
+  let b = await boot({ serveHost: 'Gaming-PC.tail1234.ts.net.', httpsPort: 8444 });
+  try {
+    assert.equal((await b.r('/api/rconfig')).json.clientUrl, 'https://gaming-pc.tail1234.ts.net:8444');
+  } finally { b.close(); }
+  b = await boot({ serveHost: '' });
+  try {
+    assert.equal((await b.r('/api/rconfig')).json.clientUrl, null, 'no PC name known: no address');
+  } finally { b.close(); }
+});

@@ -12,7 +12,7 @@ const $ = (id) => document.getElementById(id);
 const ui = {
   status: $('status'), statusText: $('statusText'), msg: $('msg'), meter: $('meter'),
   permRow: $('permRow'), perm: $('perm'), device: $('device'), users: $('users'), user: $('user'),
-  route: $('route'), rtt: $('rtt'), buf: $('buf'), lost: $('lost'), test: $('test'),
+  route: $('route'), rtt: $('rtt'), buf: $('buf'), lost: $('lost'), test: $('test'), clientUrl: $('clientUrl'),
 };
 /** @type {HTMLAudioElement} */
 const audio = $('audio');
@@ -484,6 +484,7 @@ ui.perm.addEventListener('click', async () => {
     await new Promise((r) => setTimeout(r, 2000));
   }
   ui.users.textContent = cfg.allowedUsers.length ? cfg.allowedUsers.join(', ') : 'NONE - run Setup-TailMic';
+  ui.clientUrl.textContent = cfg.clientUrl || 'not known - run Setup-TailMic again';
   // Connect to the server first, so that `TailMic.cmd status` can say what this window is waiting for.
   connectEvents();
   await unlock();

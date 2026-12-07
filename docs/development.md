@@ -7,7 +7,7 @@
 - `app/web/tone.js`: the tone check's pitch measurement and verdicts.
 - `scripts/*.ps1`: Windows PowerShell 5.1 scripts behind the `.cmd` files. `scripts/receiver-preferences.json` is what `start.ps1` writes into the TailMic-only browser profile: the permission for TailMic's own page.
 - `scripts/update.ps1` is the update. `Update-TailMic.cmd` and the `update` part of `TailMic.cmd` call it in a single line, on purpose: the update replaces those files while they run, and `cmd.exe` would otherwise go on reading commands from the new file.
-- `app/package.json` holds the version number that `TailMic.cmd status` shows. Raise it when you publish a change, so users can tell which version they run.
+- `app/package.json` holds the version number that `TailMic.cmd status` shows. Raise it when you publish a change, so users can tell which version they run. It is the only place the number is written: the server, `status` and the update read it from there, and the docs say `x.y.z` instead of repeating it.
 
 The audio is Opus mono at 48 kHz in 10 ms packets. Echo cancellation and auto gain are off so the voice isn't mangled; noise suppression is the user's choice.
 

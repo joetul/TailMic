@@ -42,5 +42,6 @@ dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .check { display: flex; align-items: center; gap: 8px; font-weight: 600; margin: 12px 0 0; cursor: pointer; flex-wrap: wrap; }
 .check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
 .hint { font-weight: 400; color: var(--muted); font-size: 13px; }
+#clientUrl { font-weight: 600; user-select: all; } /* one click selects the whole address, to copy it */
 .hidden { display: none !important; }
 code { font-size: 13px; }

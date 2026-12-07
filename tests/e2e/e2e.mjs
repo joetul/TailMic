@@ -849,8 +849,9 @@ await run('receiver attaches incoming audio when output device appears after ont
 });
 
 // UI screenshots for a human look.
-await run('screenshots', { allowedCidrs: LAB_CIDRS, outputDeviceMatch: FAKE_OUTPUT }, async ({ receiver, client }) => {
+await run('screenshots', { allowedCidrs: LAB_CIDRS, outputDeviceMatch: FAKE_OUTPUT, serveHost: 'gaming-pc.tail1234.ts.net' }, async ({ receiver, client }) => {
   await waitFor(receiver, () => window.tailmic.status === 'Ready');
+  assert.equal(await receiver.textContent('#clientUrl'), 'https://gaming-pc.tail1234.ts.net:8443', 'the PC window shows the address to open on the client');
   await waitFor(client, () => !document.getElementById('connect').disabled);
   await client.click('#connect');
   await waitFor(client, () => window.tailmic.stats.connectionState === 'connected');

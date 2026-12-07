@@ -207,6 +207,13 @@ export function createTailMic(cfg, { onQuit = () => {} } = {}) {
     session: null, // { id, user, pending: {resolve}|null, test: {resolve}|null }
   };
 
+  // The address to open on the client, as Setup and `TailMic.cmd status` print it
+  // (null when this PC's *.ts.net name is not known).
+  function clientUrl() {
+    const host = String(cfg.serveHost || '').toLowerCase().replace(/\.$/, '');
+    return host ? `https://${host}:${cfg.httpsPort}` : null;
+  }
+
   function sse(event, data) {
     if (!state.receiver) return false;
     state.receiver.res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -490,6 +497,7 @@ export function createTailMic(cfg, { onQuit = () => {} } = {}) {
         outputDeviceExclude: cfg.outputDeviceExclude,
         allowedUsers: cfg.allowedUsers,
         httpsPort: cfg.httpsPort,
+        clientUrl: clientUrl(),
         pcIps: await pcIps(),
       });
     }
