@@ -38,7 +38,7 @@ TailMic protects the connection between the client and your PC from everyone els
 
 ## What it costs on the PC
 
-Two things run on the PC, and nothing else stays behind: a small Node.js program (roughly 60 MB of memory) and one minimized browser window with a single page. Both sit idle until you connect; a call is one audio stream of at most about 130 kbit/s.
+Two things run on the PC, and nothing else stays behind: a small Node.js program (roughly 60 MB of memory) and one small browser window with a single page. Both sit idle until you connect; a call is one audio stream of at most about 130 kbit/s.
 
 - **It doesn't grow.** Every call's connection, microphone and timers are closed when it ends, and the tests check that after many calls in a row.
 - **The browser window is kept quiet.** It is started with the browser's own background work switched off (component downloads, update and safety-list checks, reports), because it only ever shows TailMic's page.

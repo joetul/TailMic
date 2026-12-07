@@ -162,8 +162,9 @@ if ($running.Count -gt 0) {
             if (Test-Path $old) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }
         }
     }
+    # Only a request: Chrome and Edge often show the window anyway.
     Start-Process -FilePath $browser.Exe -ArgumentList $browserArgs -WindowStyle Minimized | Out-Null
-    Write-Ok "TailMic receiver window opened in $($browser.Name) (minimized; you never need to touch it)."
+    Write-Ok "TailMic receiver window opened in $($browser.Name). Minimize it if you like, but keep it open."
 }
 
 # ---- Report

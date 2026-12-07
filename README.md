@@ -86,7 +86,7 @@ browser page ── audio over Tailscale ──▶ TailMic window ──▶ Spea
                                                the game ◀── Microphone (Steam Streaming Microphone)
 ```
 
-- **On the PC**, TailMic is a small local server and one minimized browser window. Tailscale Serve publishes its page over HTTPS, to your tailnet only.
+- **On the PC**, TailMic is a small local server and one small browser window. Tailscale Serve publishes its page over HTTPS, to your tailnet only.
 - **On the client**, nothing is installed. You open that page in a browser, and the page sends your microphone.
 - **The two browsers connect directly** over Tailscale with WebRTC, the technology behind video calls in a browser. The audio is Opus at 48 kHz in 10 ms packets, and it is encrypted.
 - **Steam provides the virtual microphone.** Its device has two halves: what is played into *Speakers (Steam Streaming Microphone)* comes out of *Microphone (Steam Streaming Microphone)*. The TailMic window plays your voice into the first half, and the game listens to the second.

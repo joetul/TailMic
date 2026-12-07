@@ -233,7 +233,7 @@ if ((Get-TailMicHealth) -or (@(Get-TailMicProcesses).Count -gt 0)) {
     Write-Host '   Restarting TailMic so the new settings take effect...'
     & (Join-Path $PSScriptRoot 'stop.ps1')
 }
-Write-Host '   Starting TailMic. A small "TailMic (PC)" window opens minimized; you never need to touch it.'
+Write-Host '   Starting TailMic. A small "TailMic (PC)" window opens. Minimize it if you like, but keep it open.'
 & (Join-Path $PSScriptRoot 'start.ps1')
 if ($LASTEXITCODE -ne 0) { $problems++ }
 Write-Host ''
