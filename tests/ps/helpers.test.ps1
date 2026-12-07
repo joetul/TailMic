@@ -186,6 +186,12 @@ Check 'update: no temporary files are left behind' @(Get-ChildItem ([System.IO.P
 $one = '-File "%~dp0scripts\update.ps1"'
 Check 'Update-TailMic.cmd: nothing is read from the file after the update line' ((Get-Content (Join-Path $root 'Update-TailMic.cmd'))[-1] -match ([regex]::Escape($one) + ' & .*exit /b$')) $true
 Check 'TailMic.cmd update: nothing is read from the file after the update line' ((Get-Content (Join-Path $root 'TailMic.cmd'))[-1] -match 'update\.ps1" & exit /b$') $true
+# The restart after an update must not read start.ps1's output through a pipe or from
+# inside the function: the server it launches keeps such a pipe open, and the update
+# window then never finishes (it did up to version 1.2.6).
+$updText = Get-Content -Raw (Join-Path (Join-Path $root 'scripts') 'update.ps1')
+$restart = [regex]::Match($updText, '(?m)^.*-File \(Join-Path \$PSScriptRoot ''start\.ps1''\).*$')
+Check 'update: the restart is not read through a pipe, so the update finishes while TailMic runs' @($restart.Success, ($restart.Value -match '\|'), ($restart.Index -gt $updText.IndexOf('$code = @(Update-TailMic)'))) @($true, $false, $true)
 
 Remove-Item -Recurse -Force $env:LOCALAPPDATA
 if ($fails) { Write-Host "$fails check(s) failed"; exit 1 }

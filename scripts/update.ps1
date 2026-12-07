@@ -60,13 +60,21 @@ function Update-TailMic {
         Write-Host '   TailMic was not running. The new version is used the next time it starts (TailMic.cmd start).'
         return 0
     }
-    # In a new PowerShell, so that nothing of the old scripts is still in use.
-    $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-    & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'start.ps1') | Out-Host
-    return $LASTEXITCODE
+    $Script:RestartAfterUpdate = $true
+    return 0
 }
 
+$Script:RestartAfterUpdate = $false
 $code = @(Update-TailMic)[-1]
 Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+if ($code -eq 0 -and $Script:RestartAfterUpdate) {
+    # In a new PowerShell, so that nothing of the old scripts is still in use. Not inside
+    # the function above and not through a pipe ("| Out-Host"): the TailMic server that
+    # start.ps1 launches would get that pipe and keep it open, and the update would wait
+    # for it as long as TailMic runs, never finishing.
+    $ps = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'start.ps1')
+    $code = $LASTEXITCODE
+}
 exit $code

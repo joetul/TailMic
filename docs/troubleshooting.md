@@ -46,3 +46,4 @@ For how to install and use TailMic, see the [README](../README.md).
 |---|---|
 | `status`: **"running, but NOT the files in this folder"** | TailMic was updated but not restarted, or it runs from another folder. Run `TailMic.cmd stop`, then `TailMic.cmd start`. |
 | A button or message described in the README is **missing** on the client page | The PC runs an older TailMic. [Update it](advanced.md#update), then reload the page. |
+| The update window shows the status but **never says "Press any key"** | The update itself worked: an update from version 1.2.6 or older waits like this when TailMic was running. Close the window; TailMic keeps running. Updates from 1.2.7 on finish normally. |
