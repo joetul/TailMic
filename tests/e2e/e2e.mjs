@@ -71,6 +71,7 @@ const PROBES = () => {
       return dst.stream;
     };
     md.getUserMedia = async (c) => {
+      if (window.__unplugged && c?.audio?.deviceId?.exact === window.__unplugged) throw new OverconstrainedError('deviceId');
       if (window.__gumDelay) await new Promise((r) => setTimeout(r, window.__gumDelay));
       const viaLoop = window.__loop !== undefined && c && c.audio && c.audio.deviceId;
       const st = viaLoop ? await loopback(c.audio.deviceId.exact) : await gum(c);
@@ -87,7 +88,7 @@ const PROBES = () => {
     const poses = (d) => window.__steamMic && d.kind === 'audioinput' && d.label === 'Fake Audio Input 1';
     const enumerate = md.enumerateDevices.bind(md);
     md.enumerateDevices = async () => (await enumerate())
-      .filter((d) => !(window.__hideOutputs && d.kind === 'audiooutput'))
+      .filter((d) => !(window.__hideOutputs && d.kind === 'audiooutput') && d.deviceId !== window.__unplugged)
       .map((d) => (poses(d) ? { deviceId: d.deviceId, groupId: d.groupId, kind: d.kind, label: STEAM_MIC } : d));
   }
   const Orig = window.RTCPeerConnection;
@@ -326,12 +327,14 @@ await run('bug 4: audio resumes when the Steam device disappears and comes back'
     navigator.mediaDevices.dispatchEvent(new Event('devicechange'));
     await new Promise((r) => setTimeout(r, 800));
     const a = document.getElementById('audio');
-    return { paused: a.paused, muted: a.muted, status: window.tailmic.status };
+    return { paused: a.paused, muted: a.muted, attached: !!a.srcObject, status: window.tailmic.status };
   }, hide);
   const off = await gone(true);
   const on = await gone(false);
   console.log('  device gone:', JSON.stringify(off), ' device back:', JSON.stringify(on));
   assert.equal(off.muted, true, 'muted while the device is missing (never plays to the wrong device)');
+  assert.equal(off.attached, false, 'let go of the output that ended with the device');
+  assert.equal(on.attached, true, 'attached afresh, which opens the device again');
   assert.equal(on.paused, false, 'playing again');
   assert.equal(on.status, 'Connected', 'status recovers too');
   assert.equal(on.muted, false);
@@ -848,6 +851,139 @@ await run('receiver attaches incoming audio when output device appears after ont
   console.log('  recovered after ontrack raced with missing output device');
 });
 
+await run('a chosen microphone that is plugged in after connecting is used, as the list says', TEST_CFG, async (t) => {
+  const { client } = t;
+  await ready(t);
+  const id = await client.evaluate(async () => (await navigator.mediaDevices.enumerateDevices()).find((d) => d.label === 'Fake Audio Input 2').deviceId);
+  await client.selectOption('#mic', id);
+  const plug = (gone) => client.evaluate((g) => { window.__unplugged = g; navigator.mediaDevices.dispatchEvent(new Event('devicechange')); }, gone);
+  await plug(id);
+  await waitFor(client, () => document.getElementById('mic').value === '');
+  await client.click('#connect');
+  await waitFor(client, () => window.tailmic.status === 'Connected' && /your chosen one is not available/.test(document.getElementById('msg').textContent));
+  const sent = () => client.evaluate(() => window.__pcs.at(-1).getSenders()[0].track.getSettings().deviceId);
+  assert.notEqual(await sent(), id);
+  await client.click('#ns'); // opens the microphone again: must not forget the choice
+  await waitFor(client, () => window.tailmic.stats.trackSettings.noiseSuppression === false);
+  await sleep(500);
+  await plug(null);
+  await waitFor(client, (x) => window.__pcs.at(-1).getSenders()[0].track?.getSettings().deviceId === x, id);
+  await waitFor(client, () => /The PC now hears this microphone/.test(document.getElementById('msg').textContent));
+  assert.equal(await client.inputValue('#mic'), id);
+  assert.equal(await client.evaluate(() => window.__liveTracks()), 1, 'only that microphone is open');
+});
+
+await run('a client that lost its network does not take the call back from another client by itself', TEST_CFG, async (t) => {
+  const { receiver, client: a, srv, cfg } = t;
+  await ready(t);
+  await a.click('#connect');
+  await connected(a);
+  const drop = () => a.evaluate(() => {
+    const p = window.__pcs.at(-1);
+    Object.defineProperty(p, 'connectionState', { get: () => 'failed' });
+    p.dispatchEvent(new Event('connectionstatechange'));
+  });
+  await drop(); // nobody else is there: it reconnects
+  await waitFor(a, () => window.__pcs.length === 2 && window.tailmic.status === 'Connected');
+  await a.route('**/api/config*', (r) => r.abort());
+  await drop();
+  await waitFor(a, () => window.tailmic.status === 'Reconnecting...');
+  const b = await a.context().newPage();
+  await b.goto(`http://127.0.0.1:${cfg.clientPort}/`);
+  await waitFor(receiver, () => window.tailmic.status === 'Ready');
+  await b.click('#connect');
+  await waitFor(b, () => window.tailmic.status === 'Connected');
+  await a.unroute('**/api/config*');
+  await waitFor(a, () => /Another client took over/.test(document.getElementById('msg').textContent));
+  await sleep(4000); // longer than a retry
+  assert.equal(offers(srv), 3);
+  assert.equal(await b.evaluate(() => window.tailmic.status), 'Connected');
+  // Clicking Connect is a choice: that does take over.
+  await a.click('#connect');
+  await waitFor(a, () => window.tailmic.status === 'Connected');
+  await waitFor(b, () => /Another client took over/.test(document.getElementById('msg').textContent));
+});
+
+await run('a microphone unplugged during the tone check stops the check, without a false result', TEST_CFG, async (t) => {
+  const { receiver, client } = t;
+  await ready(t);
+  await client.click('#connect');
+  await connected(client);
+  await waitFor(client, () => !document.getElementById('testTone').disabled);
+  await receiver.evaluate(() => { window.__loop = 1; });
+  await client.click('#testTone');
+  await waitFor(client, () => /Sending a test tone/.test(document.getElementById('testMsg').textContent));
+  await client.evaluate(() => window.__streams.at(-1).getAudioTracks()[0].dispatchEvent(new Event('ended')));
+  await waitFor(client, () => document.getElementById('testMsg').textContent === 'The test was stopped.');
+  await waitFor(client, () => window.tailmic.status === 'Connected' && window.__liveTracks() === 1);
+  await sleep(500);
+  assert.equal(await client.evaluate(() => window.__pcs.at(-1).getSenders()[0].track === window.__streams.at(-1).getAudioTracks()[0]), true, 'the new microphone is sent');
+}, WITH_STEAM_MIC);
+
+await run('text goes both ways without a call, is shown as plain text, and one click copies it', TEST_CFG, async (t) => {
+  const { receiver, client, rctx, cfg } = t;
+  await ready(t);
+  await rctx.grantPermissions(['microphone', 'clipboard-read', 'clipboard-write']);
+  const text = 'https://example.com/?a=1&b=2\n<img src=x onerror="window.__ran = 1">\n  åäö 🎤\u2028x';
+  const arrives = async (from, to) => {
+    await from.fill('#textIn', text);
+    await from.click('#textSend');
+    await waitFor(from, () => document.getElementById('textMsg').textContent === 'Sent.');
+    assert.equal(await from.inputValue('#textIn'), '', 'the box is empty again');
+    assert.equal(await to.isVisible('#textGot'), true);
+    assert.equal(await to.inputValue('#textOut'), text);
+    assert.equal(await to.evaluate(() => window.__ran), undefined, 'never treated as HTML');
+  };
+  await arrives(client, receiver);
+  assert.match(await receiver.textContent('#textFrom'), new RegExp(`Received from ${USER} at `));
+  await receiver.bringToFront();
+  await receiver.click('#textCopy');
+  await waitFor(receiver, () => document.getElementById('textMsg').textContent === 'Copied.');
+  assert.equal(await receiver.evaluate(() => navigator.clipboard.readText()), text);
+  await receiver.click('#textClear');
+  assert.equal(await receiver.isVisible('#textGot'), false);
+  assert.equal(await receiver.inputValue('#textOut'), '');
+  await arrives(receiver, client);
+  // The client has not allowed the clipboard here: the text is selected instead.
+  await client.bringToFront();
+  await client.click('#textCopy');
+  await waitFor(client, () => /press Ctrl\+C/.test(document.getElementById('textMsg').textContent));
+  assert.equal(await client.evaluate(() => { const o = document.getElementById('textOut'); return o.value.slice(o.selectionStart, o.selectionEnd); }), text);
+  // Nobody on the other side: it says so, and the text is still there to send again.
+  await client.goto('about:blank');
+  await receiver.fill('#textIn', text);
+  await receiver.click('#textSend');
+  await waitFor(receiver, () => /not open on the client/.test(document.getElementById('textMsg').textContent));
+  assert.equal(await receiver.inputValue('#textIn'), text);
+  await client.goto(`http://127.0.0.1:${cfg.clientPort}/`);
+  await ready(t);
+  await sleep(500);
+  await arrives(receiver, client);
+});
+
+await run('text still reaches the client page after TailMic was restarted on the PC', TEST_CFG, async (t) => {
+  const { receiver, client, srv, cfg } = t;
+  await ready(t);
+  srv.stop();
+  // While TailMic is down, Tailscale Serve answers for it with "502 Bad Gateway".
+  const serve = http.createServer((req, res) => { res.writeHead(502); res.end(); });
+  await sleep(300);
+  await new Promise((r) => serve.listen(cfg.clientPort, '127.0.0.1', r));
+  await waitFor(client, () => /TailMic is not running on the PC/.test(document.getElementById('msg').textContent)); // not "HTTP 502"
+  await sleep(4000); // the page's event stream tries again after 2 s, and gives up
+  serve.closeAllConnections();
+  await new Promise((r) => serve.close(r));
+  const again = startServer(cfg);
+  try {
+    await waitFor(receiver, () => window.tailmic.status === 'Ready');
+    await waitFor(client, () => /^Ready/.test(document.getElementById('pc').textContent));
+    await sleep(500);
+    await receiver.fill('#textIn', 'hello again');
+    await receiver.click('#textSend');
+    await waitFor(client, () => document.getElementById('textOut').value === 'hello again');
+  } finally { again.stop(); }
+});
+
 // UI screenshots for a human look.
 await run('screenshots', { allowedCidrs: LAB_CIDRS, outputDeviceMatch: FAKE_OUTPUT, serveHost: 'gaming-pc.tail1234.ts.net' }, async ({ receiver, client }) => {
   await waitFor(receiver, () => window.tailmic.status === 'Ready');
@@ -855,10 +991,13 @@ await run('screenshots', { allowedCidrs: LAB_CIDRS, outputDeviceMatch: FAKE_OUTP
   await waitFor(client, () => !document.getElementById('connect').disabled);
   await client.click('#connect');
   await waitFor(client, () => window.tailmic.stats.connectionState === 'connected');
+  await client.fill('#textIn', 'https://example.com/invite/abc123');
+  await client.click('#textSend');
+  await waitFor(receiver, () => document.getElementById('textOut').value);
   await sleep(2500);
   const out = process.env.SHOTS || '/tmp';
   await client.setViewportSize({ width: 480, height: 760 });
   await receiver.setViewportSize({ width: 480, height: 640 });
-  await client.screenshot({ path: path.join(out, 'client.png') });
-  await receiver.screenshot({ path: path.join(out, 'receiver.png') });
+  await client.screenshot({ path: path.join(out, 'client.png'), fullPage: true });
+  await receiver.screenshot({ path: path.join(out, 'receiver.png'), fullPage: true });
 });

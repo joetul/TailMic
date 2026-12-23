@@ -2,6 +2,7 @@
 // the computer you talk into, usually a laptop).
 import { filterCandidates, mungeOpus, selectedPair, isAllowedAddress, isAllowedEndpoint } from './sdp.js';
 import { TONE_HZ, peakFrequency, classifyTone } from './tone.js';
+import { setupText } from './text.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -15,6 +16,7 @@ let cfg = null;
 let pc = null;
 let stream = null;
 let sessionId = null;
+let lostCall = null;    // the call that dropped, until this page calls again by itself
 let wantConnected = false;
 let retryTimer = null;
 let statsTimer = null;
@@ -107,6 +109,7 @@ async function watchPc() {
   try { c = await api('/api/config?poll'); } catch { return; } // a real drop is noticed by the call itself
   if (!up) return;
   cfg = c;
+  listenForText();
   renderPc();
   const ok = !!(c.receiverOnline && c.receiver && c.receiver.deviceFound);
   if (ok === pcOk) return;
@@ -160,7 +163,7 @@ async function lookAtPc(path = '/api/config?poll') {
   try { c = await api(path); } catch (e) { err = e; }
   if (wantConnected) return; // a call was started meanwhile; it reads the PC's state itself
   pcError = err;
-  if (c) cfg = c;
+  if (c) { cfg = c; listenForText(); }
   renderPc();
   renderConnect();
   if (idleView) showIdle();
@@ -185,6 +188,8 @@ async function api(path, { method = 'GET', body } = {}) {
   let j = {};
   try { j = await r.json(); } catch { /* ignore */ }
   if (!r.ok) {
+    // Tailscale Serve answers with a bare 502 while TailMic is stopped (TailMic's own errors have a code).
+    if (r.status === 502 && !j.error) throw new TailMicError('TailMic is not running on the PC. Double-click Start-TailMic on the PC.', 'receiver_offline');
     const code = j.error || `http_${r.status}`;
     // 403 = not allowed; 409 = another client took over. Retrying would not help.
     const retry = r.status !== 403 && code !== 'replaced';
@@ -218,7 +223,9 @@ function micConstraints(deviceId) {
 
 /** Open the chosen mic; if it is gone, fall back to the system default. */
 async function openMic() {
-  const wanted = ui.mic.value;
+  // The list cannot show a chosen microphone that is unplugged (or not named yet): then it says
+  // "System default", but the choice still stands, so that we switch to it once it is there.
+  const wanted = ui.mic.value || store.get('tailmic.mic') || '';
   try {
     const s = await navigator.mediaDevices.getUserMedia(micConstraints(wanted));
     usingFallbackMic = false;
@@ -335,7 +342,12 @@ async function connect() {
     check();
     pcError = null;
     cfg = c;
+    listenForText();
     renderPc();
+    // Reconnecting by itself must not take the call away from a client that connected meanwhile.
+    if (lostCall && c.activeSession && c.activeSession !== lostCall) {
+      throw new TailMicError('Another client took over the TailMic microphone.', 'replaced', false);
+    }
     if (!cfg.receiverOnline) throw new TailMicError('TailMic is not running on the PC. Double-click Start-TailMic on the PC.', 'receiver_offline');
     // Don't open the mic just to be refused: wait for the PC's Steam device first.
     if (!cfg.receiver || !cfg.receiver.deviceFound) {
@@ -372,6 +384,7 @@ async function connect() {
     if (!f.kept.length) {
       throw new TailMicError('The browser on this computer found no Tailscale address. Make sure Tailscale is connected, then try again.', 'no_tailscale_candidates');
     }
+    lostCall = null; // from here on, the active call may be our own new one
     const ans = await api('/api/offer', { method: 'POST', body: { sdp: mungeOpus(f.sdp, cfg.opus) } });
     if (my !== attempt || !wantConnected) {
       // We were cancelled while the PC was answering: tell it to hang up.
@@ -394,7 +407,7 @@ async function connect() {
     startMeter();
     statsTimer = setInterval(stats, 1000);
     ui.mute.disabled = false;
-    if (usingFallbackMic) setStatus('warn', 'Connecting...', 'Your chosen microphone is not available, so the system default is used.');
+    if (usingFallbackMic && myPc.connectionState !== 'connected') setStatus('warn', 'Connecting...', 'Your chosen microphone is not available, so the system default is used.');
   } catch (e) {
     if (e instanceof Abandoned) {
       // Only release what this attempt opened; a newer attempt owns the globals.
@@ -434,7 +447,7 @@ function onConnState() {
 }
 
 async function lost() {
-  const mine = sessionId;
+  const mine = lostCall = sessionId;
   const my = ++attempt; // stop anything else in flight
   cleanup();
   announceDown();
@@ -500,7 +513,7 @@ function stop(sendHangup) {
   pcOk = true;
   clearTimeout(retryTimer);
   if (sendHangup && sessionId) api('/api/hangup', { method: 'POST', body: { id: sessionId } }).catch(() => {});
-  sessionId = null;
+  sessionId = lostCall = null;
   muted = false; // the next call starts unmuted
   renderMute();
   cleanup();
@@ -669,7 +682,8 @@ async function testTone(t, back) {
   t.check();
   const spectrum = new Float32Array(an.frequencyBinCount);
   const seen = [];
-  for (let i = 0; i < 20; i++) {
+  // By the clock, not a number of rounds: in a background tab each wait takes about a second.
+  for (const end = performance.now() + 2000; performance.now() < end;) {
     t.check();
     an.getFloatFrequencyData(spectrum);
     seen.push(peakFrequency(spectrum, soundCtx.sampleRate, an.fftSize));
@@ -742,6 +756,26 @@ ui.testRec.addEventListener('click', () => runTest('rec'));
 ui.testTone.addEventListener('click', () => runTest('tone'));
 ui.testLive.addEventListener('click', () => runTest('live'));
 
+// ---------- text between the computers ----------
+// Works with or without a call: it goes through the TailMic server on the PC.
+const showText = setupText((text) => api('/api/text', { method: 'POST', body: { text } }));
+
+let textEvents = null;
+/**
+ * Listen for text sent from the PC. Called whenever the PC has just answered: the
+ * browser reconnects by itself after a network problem, but gives up for good
+ * when TailMic was stopped on the PC, and then this starts it again.
+ */
+function listenForText() {
+  if (textEvents && textEvents.readyState !== EventSource.CLOSED) return;
+  textEvents = new EventSource('/api/events');
+  textEvents.addEventListener('text', (e) => {
+    const d = JSON.parse(e.data);
+    showText(d);
+    api('/api/textack', { method: 'POST', body: { id: d.id } }).catch(() => {});
+  });
+}
+
 function renderPc() {
   if (cfg) ui.who.textContent = `Signed in to Tailscale as ${cfg.user}`;
   if (pcError) { ui.pc.textContent = pcError.retry ? 'Cannot be reached right now' : 'Not allowed'; return; }
@@ -786,6 +820,7 @@ let switching = false;
 let switchAgain = false;
 async function switchInput() {
   if (!wantConnected) return;
+  if (test?.kind === 'tone') abortTest(); // the new microphone would replace the tone and give a false result
   if (switching) { switchAgain = true; return; } // run once more when the current switch ends
   const sender = pc && pc.getSenders().find((x) => x.track && x.track.kind === 'audio');
   if (!sender || !stream || pc.connectionState !== 'connected') { connect(); return; } // still connecting: start over with the new choice

@@ -118,7 +118,7 @@ From then on, use `Update-TailMic.cmd`.
 | 8471 | 127.0.0.1 only | the PC receiver window |
 | UDP, chosen by the browsers (on a Windows PC: 49152–65535) | Tailscale addresses only | the audio, directly between the two browsers |
 
-To change the first three, add for example `"httpsPort": 8444` to `%LOCALAPPDATA%\TailMic\config.json` and run setup again.
+To change the first three, add for example `"httpsPort": 8444` to `%LOCALAPPDATA%\TailMic\config.json` and run setup again. Before you change 8443 or 8470, turn off the old address on the PC with `tailscale serve --https=8443 off`.
 
 ## Uninstall
 

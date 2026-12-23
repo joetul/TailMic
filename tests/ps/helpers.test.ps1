@@ -68,6 +68,8 @@ Check 'config: other settings are kept' @($cfg.serveHost, $cfg.httpsPort) @($dns
 Check 'config: defaults still apply' $cfg.clientPort 8470
 Save-TailMicConfig @{ allowedUsers = @() }
 Check 'config: no user is written as an empty list' ((Get-Content -Raw $Script:ConfigFile) -match '"allowedUsers":\s*\[\s*\]') $true
+# (Windows PowerShell 5.1 would otherwise read "C:/Users/J<o-umlaut>rg/..." wrongly, and then save it that way.)
+Check 'config: always read as UTF-8' @(Get-ChildItem (Join-Path $root 'scripts') -Filter *.ps1 | Select-String 'Get-Content.*ConfigFile' | Where-Object { $_.Line -notmatch '-Encoding UTF8' }).Count 0
 Check 'config: written without a byte-order mark' ([System.IO.File]::ReadAllBytes($Script:ConfigFile)[0]) 123
 
 # ---- the TailMic-only browser profile: prepared for TailMic's own page and nothing else

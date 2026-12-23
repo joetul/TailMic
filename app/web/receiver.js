@@ -7,6 +7,7 @@
 // other) and sends its sound back to the client over the same connection. Nothing
 // is stored, and it stops when the test ends, the call ends, or after 30 seconds.
 import { filterCandidates, selectedPair, isAllowedAddress, isAllowedEndpoint } from './sdp.js';
+import { setupText } from './text.js';
 
 const $ = (id) => document.getElementById(id);
 const ui = {
@@ -180,6 +181,9 @@ async function doFindDevice() {
     sinkId = null; sinkLabel = ''; sinkApplied = false;
     audio.muted = true;
     audio.pause();
+    // Its output ended with the device. Attached afresh below when the device is back:
+    // just playing on would stay silent, while both pages say "Connected".
+    audio.srcObject = null;
     ui.device.textContent = `NOT FOUND. Outputs seen: ${devs.map((d) => d.label || '(no name)').join('; ') || 'none'}`;
     if (permOk) {
       setStatus('bad', 'Steam Streaming Microphone not found',
@@ -413,6 +417,12 @@ async function stats() {
   }
 }
 
+// Text between the computers (with or without a call), through the server on this PC.
+const showText = setupText(async (text) => {
+  const r = await api('/api/text', { text }).catch(() => ({ message: 'The TailMic server on this PC does not answer. Run Start-TailMic again.' }));
+  if (!r.ok) throw new Error(r.message || r.error || 'The text could not be sent.');
+});
+
 function connectEvents() {
   events = new EventSource('/api/events');
   // Handle calls strictly one at a time, newest wins.
@@ -453,6 +463,11 @@ function connectEvents() {
     const d = JSON.parse(e.data);
     if (d.action === 'start') startTest(d).catch(() => {});
     else if (d.id === sessionId) stopTest();
+  });
+  events.addEventListener('text', (e) => {
+    const d = JSON.parse(e.data);
+    showText(d);
+    api('/api/textack', { id: d.id }).catch(() => {});
   });
   events.addEventListener('open', () => {
     online = true;

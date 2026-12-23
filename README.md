@@ -76,6 +76,15 @@ Good to know:
 - **Noise suppression** (on by default) filters fans and hum. Turn it off for the purest sound in a quiet room.
 - **A game without a microphone setting** uses the Windows default. Choose it on the PC under **Settings → System → Sound → Input**.
 
+## Send text between the computers
+
+To move a link, a code or a message from one computer to the other, use **Send text** on the client page or in the TailMic window on the PC. It works in both directions, also when the microphone is not connected.
+
+1. Type or paste the text and click **Send text**. "Sent" means that it has arrived.
+2. On the other computer, open the TailMic page or window and click **Copy**, then paste it where you need it. **Clear** removes it from the screen.
+
+Both sides must have TailMic open. Each new text replaces the one before it, and one text can have up to 10,000 characters.
+
 ## How it works
 
 ```
@@ -165,7 +174,7 @@ The full list is in [Troubleshooting](docs/troubleshooting.md). Logs are in `%LO
 - **Tailnet only.** The page is published with Tailscale Serve, and TailMic's own server listens only on the PC itself. Nothing is opened to the internet or your home network, and Funnel is never used.
 - **Only your user.** Tailscale tells TailMic who is calling, and TailMic accepts only the Tailscale login you chose in setup.
 - **Audio only over Tailscale**, directly between the two browsers and encrypted. No STUN or TURN servers are used.
-- **Nothing is stored or sent elsewhere.** No audio is saved, there is no analytics, and the pages load nothing from the internet.
+- **Nothing is stored or sent elsewhere.** No audio is saved, text you send is not written to a file or a log, there is no analytics, and the pages load nothing from the internet.
 - **The PC listens only during a test**, and only to Steam's microphone.
 
 TailMic trusts the PC itself, your Tailscale account and this repository, which is what you download and run. The details are in [Security and privacy](docs/security-and-privacy.md).

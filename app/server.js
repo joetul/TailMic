@@ -13,6 +13,9 @@
 // request to start or stop it. Each browser is only ever told the other's
 // Tailscale addresses: every other ICE candidate is removed here, and the PC's
 // side is pinned to the PC's exact Tailscale IPs (from `tailscale ip`).
+//
+// "Send text" is the one thing users type that does pass through here: it goes
+// from one page to the other at once, and is never written to a file or the log.
 
 import http from 'node:http';
 import fs from 'node:fs';
@@ -21,6 +24,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { filterCandidates } from './web/sdp.js';
+import { MAX_TEXT } from './web/text.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.join(HERE, 'web');
@@ -31,6 +35,7 @@ const ANSWER_TIMEOUT_MS = 15000;
 // so that such checks do not start tailscale.exe twice a minute for hours on end.
 const POLL_IPS_MAX_AGE_MS = 10 * 60 * 1000;
 const TEST_TIMEOUT_MS = 8000; // how long the PC window gets to start a "what the game hears" test
+const TEXT_TIMEOUT_MS = 5000; // how long the other page gets to confirm that a text arrived
 
 /**
  * Which TailMic this is: the version from package.json and a short fingerprint of
@@ -106,6 +111,12 @@ export function makePcIps(tailscaleExe, ttlMs = 30000) {
           reading = null;
           resolve(ips);
         });
+      }).catch((e) => {
+        // Some failures to start a program are thrown instead of passed to the callback above.
+        // Try again next time, rather than giving everyone this same error until a restart.
+        log('could not read Tailscale IPs:', e.message);
+        reading = null;
+        return [];
       });
     }
     return reading;
@@ -113,8 +124,8 @@ export function makePcIps(tailscaleExe, ttlMs = 30000) {
 }
 
 const STATIC = {
-  client: { '/': 'client.html', '/client.js': 'client.js', '/sdp.js': 'sdp.js', '/tone.js': 'tone.js', '/style.css': 'style.css', '/icon.svg': 'icon.svg' },
-  receiver: { '/': 'receiver.html', '/receiver.js': 'receiver.js', '/sdp.js': 'sdp.js', '/style.css': 'style.css', '/icon.svg': 'icon.svg' },
+  client: { '/': 'client.html', '/client.js': 'client.js', '/sdp.js': 'sdp.js', '/tone.js': 'tone.js', '/text.js': 'text.js', '/style.css': 'style.css', '/icon.svg': 'icon.svg' },
+  receiver: { '/': 'receiver.html', '/receiver.js': 'receiver.js', '/sdp.js': 'sdp.js', '/text.js': 'text.js', '/style.css': 'style.css', '/icon.svg': 'icon.svg' },
 };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 
@@ -137,6 +148,14 @@ function sendJson(res, status, obj) {
   res.writeHead(status, baseHeaders({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': Buffer.byteLength(body) }));
   res.end(body);
 }
+
+/** Answer with an event stream (server-sent events) that stays open. */
+function openEvents(res) {
+  res.writeHead(200, baseHeaders({ 'Content-Type': 'text/event-stream', Connection: 'keep-alive' }));
+  res.write('retry: 2000\n\n');
+}
+
+const writeEvent = (res, event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
 function serveStatic(table, req, res) {
   const url = new URL(req.url, 'http://x');
@@ -205,6 +224,8 @@ export function createTailMic(cfg, { onQuit = () => {} } = {}) {
     receiver: null, // { res, id, pingTimer }
     receiverStatus: { deviceFound: false, deviceLabel: '', state: 'offline', testing: false, needsPermission: false, updated: 0 },
     session: null, // { id, user, pending: {resolve}|null, test: {resolve}|null }
+    clients: new Set(), // open client pages, listening for text from the PC: { res, user }
+    texts: new Map(), // texts on their way: id -> function to call when the other page confirms it
   };
 
   // The address to open on the client, as Setup and `TailMic.cmd status` print it
@@ -216,8 +237,43 @@ export function createTailMic(cfg, { onQuit = () => {} } = {}) {
 
   function sse(event, data) {
     if (!state.receiver) return false;
-    state.receiver.res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    writeEvent(state.receiver.res, event, data);
     return true;
+  }
+
+  // ---------- text between the computers ----------
+  /**
+   * Pass the text in this request on to `pages` (open event streams) and answer
+   * whether it arrived: a page confirms each text, because a stream to a computer
+   * that went to sleep can look open for minutes.
+   */
+  async function passText(req, res, { from, to, pages, nobody }) {
+    let body;
+    try { body = await readJson(req, res); } catch (e) { return sendJson(res, e.status || 400, { error: e.message }); }
+    if (typeof body.text !== 'string' || !body.text.trim()) return sendJson(res, 400, { error: 'bad_text', message: 'There is no text to send.' });
+    if (body.text.length > MAX_TEXT) return sendJson(res, 413, { error: 'text_too_long', message: `The text is too long (at most ${MAX_TEXT} characters).` });
+    const open = pages();
+    if (!open.length) return sendJson(res, 503, { error: 'nobody_there', message: nobody });
+    const id = crypto.randomUUID();
+    const arrived = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(false), TEXT_TIMEOUT_MS);
+      state.texts.set(id, () => { clearTimeout(timer); resolve(true); });
+      for (const page of open) writeEvent(page, 'text', { id, from, text: body.text });
+    });
+    state.texts.delete(id);
+    log(`text from ${from} to ${to}: ${arrived ? 'delivered' : 'NOT confirmed'}`); // never the text itself
+    if (!arrived) return sendJson(res, 504, { error: 'text_not_confirmed', message: `The TailMic page on ${to} did not confirm the text. Check there whether it arrived.` });
+    return sendJson(res, 200, { ok: true });
+  }
+
+  /** The other page says that a text arrived. Only that page was told the id. */
+  async function textArrived(req, res) {
+    let body;
+    try { body = await readJson(req, res); } catch (e) { return sendJson(res, e.status || 400, { error: e.message }); }
+    const confirm = state.texts.get(body.id);
+    if (!confirm) return sendJson(res, 410, { error: 'no_such_text' });
+    confirm();
+    return sendJson(res, 200, { ok: true });
   }
 
   // ---------- client side (behind tailscale serve) ----------
@@ -261,7 +317,7 @@ export function createTailMic(cfg, { onQuit = () => {} } = {}) {
       deny(req, res, 403, { error: 'user_not_allowed', message: `Tailscale user ${login} is not allowed on this PC.` });
       return null;
     }
-    if (req.method === 'POST') {
+    if (req.method === 'POST' || req.url.startsWith('/api/events')) {
       // Browsers always send Sec-Fetch-Site; a cross-site page cannot fake it.
       const site = req.headers['sec-fetch-site'];
       if (site !== undefined && site !== 'same-origin') {
@@ -345,6 +401,27 @@ export function createTailMic(cfg, { onQuit = () => {} } = {}) {
       }
       return sendJson(res, result.status, result.body);
     }
+
+    // Text from the PC arrives here, for as long as the page is open.
+    if (req.method === 'GET' && url.pathname === '/api/events') {
+      openEvents(res);
+      const page = { res, user };
+      const pingTimer = setInterval(() => res.write(': ping\n\n'), 15000);
+      state.clients.add(page);
+      req.on('close', () => { clearInterval(pingTimer); state.clients.delete(page); });
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/text') {
+      return passText(req, res, {
+        from: user,
+        to: 'the PC',
+        pages: () => (state.receiver ? [state.receiver.res] : []),
+        nobody: 'TailMic is not running on the PC (start it with Start-TailMic).',
+      });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/textack') return textArrived(req, res);
 
     // "Test what the game hears": ask the PC window to send the sound of
     // "Microphone (Steam Streaming Microphone)" back over the call that is already
@@ -509,8 +586,7 @@ export function createTailMic(cfg, { onQuit = () => {} } = {}) {
         clearInterval(state.receiver.pingTimer);
         state.receiver.res.end('event: replaced\ndata: {}\n\n');
       }
-      res.writeHead(200, baseHeaders({ 'Content-Type': 'text/event-stream', Connection: 'keep-alive' }));
-      res.write('retry: 2000\n\n');
+      openEvents(res);
       const rec = { res, pingTimer: setInterval(() => res.write(': ping\n\n'), 15000) };
       state.receiver = rec;
       log('receiver connected');
@@ -548,6 +624,18 @@ export function createTailMic(cfg, { onQuit = () => {} } = {}) {
       s.pending.resolve({ status: 200, body: { id: s.id, sdp: f.sdp } });
       return sendJson(res, 200, { ok: true });
     }
+
+    if (req.method === 'POST' && url.pathname === '/api/text') {
+      return passText(req, res, {
+        from: 'the PC',
+        to: 'the client',
+        // During a call only to the user who is in it; otherwise to every allowed user's open page.
+        pages: () => [...state.clients].filter((p) => !state.session || p.user === state.session.user).map((p) => p.res),
+        nobody: 'The TailMic page is not open on the client. Open it there (or reload it), then send again.',
+      });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/textack') return textArrived(req, res);
 
     if (req.method === 'POST' && url.pathname === '/api/testack') {
       // The PC window says whether it started the "what the game hears" test.
@@ -641,8 +729,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     // Append (never overwrite) so a restart on the same day keeps earlier lines.
     // Synchronous on purpose: TailMic logs only a few lines per call, and a
     // fatal start-up error must reach the file before the process exits.
-    const line = (a) => fs.appendFileSync(logFile, a.map((x) => (typeof x === 'string' ? x : (x instanceof Error ? x.stack : JSON.stringify(x)))).join(' ') + '\n');
-    // (If the log file cannot be written, Node's stderr still gets the error.)
+    const line = (a) => {
+      const text = a.map((x) => (typeof x === 'string' ? x : (x instanceof Error ? x.stack : JSON.stringify(x)))).join(' ') + '\n';
+      // A log that cannot be written (a full disk) must not stop TailMic: use stderr, or go without.
+      try { fs.appendFileSync(logFile, text); } catch { try { fs.writeSync(2, text); } catch { /* no log */ } }
+    };
     console.log = (...a) => line(a);
     console.error = (...a) => line(a);
   }

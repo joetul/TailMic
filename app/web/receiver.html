@@ -23,6 +23,21 @@
   </section>
 
   <section class="card">
+    <label for="textIn">Send text to the client</label>
+    <textarea id="textIn" rows="2" autocomplete="off" spellcheck="false" placeholder="Type or paste a link, a code, a message..."></textarea>
+    <div class="row"><button id="textSend">Send text</button></div>
+    <p class="msg" id="textMsg" role="status"></p>
+    <div class="got hidden" id="textGot">
+      <label for="textOut" id="textFrom">Received</label>
+      <textarea id="textOut" rows="4" readonly></textarea>
+      <div class="row">
+        <button id="textCopy">Copy</button>
+        <button id="textClear">Clear</button>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
     <dl>
       <dt>Open on the client</dt><dd id="clientUrl">-</dd>
       <dt>Output device</dt><dd id="device">-</dd>

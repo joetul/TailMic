@@ -35,7 +35,7 @@ function Read-Defaults {
 function Read-Config {
     $cfg = Read-Defaults
     if (Test-Path $Script:ConfigFile) {
-        $user = Get-Content -Raw -Path $Script:ConfigFile | ConvertFrom-Json
+        $user = Get-Content -Raw -Encoding UTF8 -Path $Script:ConfigFile | ConvertFrom-Json
         foreach ($p in $user.PSObject.Properties) {
             $cfg | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value -Force
         }
@@ -119,7 +119,7 @@ function Save-TailMicConfig($changes) {
     $cfgObj = [ordered]@{}
     if (Test-Path $Script:ConfigFile) {
         try {
-            $old = Get-Content -Raw $Script:ConfigFile | ConvertFrom-Json
+            $old = Get-Content -Raw -Encoding UTF8 $Script:ConfigFile | ConvertFrom-Json
             foreach ($p in $old.PSObject.Properties) { $cfgObj[$p.Name] = $p.Value }
         } catch { }
     }
@@ -470,7 +470,8 @@ function Register-TailMicTask {
     $c = Get-HiddenStartCommand
     $action = New-ScheduledTaskAction -Execute $c.Exe -Argument $c.Args -WorkingDirectory $Script:Root
     $principal = New-ScheduledTaskPrincipal -UserId (Get-CurrentUserName) -LogonType Interactive -RunLevel Limited
-    $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
+    # Priority 5 = normal, as with a double-click. A task's default (7) is below normal: a busy game would come first.
+    $settings = New-ScheduledTaskSettingsSet -Priority 5 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
     Register-ScheduledTask -TaskName $Script:TaskName -Action $action -Principal $principal -Settings $settings `
         -Description 'Starts TailMic (microphone over Tailscale -> Steam Streaming Microphone). Run on demand, e.g. over SSH.' -Force -ErrorAction Stop | Out-Null
 }

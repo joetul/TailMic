@@ -24,16 +24,16 @@ function req(port, path, { method = 'GET', headers = {}, body, host } = {}) {
   });
 }
 
-function openSse(port, onEvent) {
+function openSse(port, onEvent, headers = {}) {
   return new Promise((resolve) => {
-    const r = http.get({ host: '127.0.0.1', port, path: '/api/events', headers: { Host: `127.0.0.1:${port}` } }, (res) => {
+    const r = http.get({ host: '127.0.0.1', port, path: '/api/events', headers: { Host: `127.0.0.1:${port}`, ...headers } }, (res) => {
       let buf = '';
       res.on('data', (c) => {
         buf += c;
         let i;
         while ((i = buf.indexOf('\n\n')) >= 0) {
           const block = buf.slice(0, i); buf = buf.slice(i + 2);
-          const ev = /^event: (.*)$/m.exec(block); const d = /^data: (.*)$/m.exec(block);
+          const ev = /^event: ([^\n]*)/m.exec(block); const d = /^data: ([^\n]*)/m.exec(block);
           if (ev && d) onEvent(ev[1], JSON.parse(d[1]));
         }
       });
@@ -536,6 +536,41 @@ test("the PC's Tailscale IPs: tailscale is started once for many requests, and r
   assert.equal(count(), 2, 'starting a call asks again');
 });
 
+test("the PC's Tailscale IPs: a tailscale that cannot be started at all is tried again, not remembered as an error", async () => {
+  const { makePcIps } = await import('../../app/server.js');
+  const lines = [];
+  const realLog = console.log;
+  console.log = (...x) => lines.push(x.join(' '));
+  try {
+    const ips = makePcIps('tail\0scale'); // Node throws for this one, as for some Windows errors
+    assert.deepEqual(await ips(), []);
+    assert.deepEqual(await ips(), []);
+  } finally { console.log = realLog; }
+  assert.equal(lines.filter((l) => /could not read Tailscale IPs/.test(l)).length, 2, 'tried twice');
+});
+
+test('a log file that cannot be written (full disk) does not stop the server', { skip: process.platform !== 'linux' }, async () => {
+  const { spawn } = await import('node:child_process');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tm-log-')), 'config.json');
+  fs.writeFileSync(file, JSON.stringify({ clientPort: 28470, receiverPort: 28471, allowedUsers: [USER] }));
+  const p = spawn(process.execPath, [fileURLToPath(new URL('../../app/server.js', import.meta.url)), '--config', file, '--log', '/dev/full'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let err = '';
+  p.stderr.on('data', (d) => (err += d));
+  try {
+    for (let i = 0; i < 100 && !/listening/.test(err); i++) await wait(50);
+    assert.match(err, /listening/, 'the line goes to stderr instead');
+    const sse = await openSse(28471, () => {}); // logs "receiver connected"
+    await wait(50);
+    sse.destroy(); // logs "receiver disconnected"
+    await wait(100);
+    assert.equal((await req(28471, '/api/health', { host: '127.0.0.1:28471' })).status, 200, 'still running');
+  } finally { p.kill(); }
+});
+
 test('many different refused users do not make the log limiter grow without end', async () => {
   const { makeLimitedLog } = await import('../../app/server.js');
   const lines = [];
@@ -602,6 +637,107 @@ test('hangup, receiver close, or client disconnect unblocks a waiting /api/test 
     for (let i = 0; i < 50 && !b.tests.some((t) => t.action === 'stop'); i++) await wait(20);
     assert.ok(b.tests.some((t) => t.action === 'stop'), 'PC told to stop when client disappears mid-test');
   } finally { b.close(); }
+});
+
+// ---------- text between the computers ----------
+const TEXT = 'https://example.com/?a=1&b=2\n\n<b>"quoted"</b> \u2028 åäö 🎤\nevent: quit';
+
+test('text: arrives unchanged in both directions without a call, and is not logged', async () => {
+  const { s, c, r, close } = await boot();
+  const pc = [];
+  const client = [];
+  const lines = [];
+  const realLog = console.log;
+  let a; let b;
+  try {
+    a = await openSse(s.receiverPort, async (ev, d) => {
+      if (ev === 'text') { pc.push(d); await r('/api/textack', { method: 'POST', body: { id: d.id } }); }
+    });
+    b = await openSse(s.clientPort, async (ev, d) => {
+      if (ev === 'text') { client.push(d); await c('/api/textack', { method: 'POST', body: { id: d.id } }); }
+    }, { 'Tailscale-User-Login': USER });
+    console.log = (...x) => lines.push(x.join(' '));
+    const up = await c('/api/text', { method: 'POST', body: { text: TEXT } });
+    const down = await r('/api/text', { method: 'POST', body: { text: TEXT } });
+    console.log = realLog;
+    assert.equal(up.status, 200, up.text);
+    assert.equal(down.status, 200, down.text);
+    assert.deepEqual(pc.map((d) => [d.from, d.text]), [[USER, TEXT]]);
+    assert.deepEqual(client.map((d) => [d.from, d.text]), [['the PC', TEXT]]);
+    assert.equal(lines.length, 2);
+    assert.ok(!/https:|quoted/.test(lines.join('\n')), 'the text itself is not in the log');
+    assert.equal(s.state.texts.size, 0, 'nothing is kept');
+    assert.equal((await c('/api/textack', { method: 'POST', body: { id: pc[0].id } })).status, 410);
+  } finally { console.log = realLog; a?.destroy(); b?.destroy(); close(); }
+});
+
+test('text: only the allowed user and TailMic\'s own pages can send or receive it', async () => {
+  const { s, c, r, close } = await boot();
+  const got = [];
+  const sse = await openSse(s.receiverPort, (ev, d) => { if (ev === 'text') got.push(d); });
+  try {
+    const post = { method: 'POST', body: { text: 'hi' } };
+    assert.equal((await req(s.clientPort, '/api/text', post)).status, 403, 'no Tailscale identity');
+    assert.equal((await c('/api/text', { ...post, headers: { 'Tailscale-User-Login': 'evil@example.com' } })).status, 403);
+    assert.equal((await c('/api/text', { ...post, headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
+    assert.equal((await r('/api/text', { ...post, headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
+    assert.equal((await req(s.clientPort, '/api/events')).status, 403);
+    assert.equal((await c('/api/events', { headers: { 'Tailscale-User-Login': 'evil@example.com' } })).status, 403);
+    assert.equal((await c('/api/events', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
+    assert.equal(s.state.clients.size, 0);
+    assert.deepEqual(got, []);
+  } finally { sse.destroy(); close(); }
+});
+
+test('text: empty, too long, and nobody there give clear errors', async () => {
+  const { s, c, r, close } = await boot();
+  let sse;
+  try {
+    for (const send of [c, r]) {
+      const res = await send('/api/text', { method: 'POST', body: { text: 'hi' } });
+      assert.equal(res.status, 503);
+      assert.equal(res.json.error, 'nobody_there');
+      for (const text of [undefined, 5, '', ' \n']) assert.equal((await send('/api/text', { method: 'POST', body: { text } })).status, 400);
+      assert.equal((await send('/api/text', { method: 'POST', body: { text: 'x'.repeat(10001) } })).json.error, 'text_too_long');
+    }
+    // The longest text fits in a request, even when every character takes the most room in JSON.
+    sse = await openSse(s.receiverPort, (ev, d) => { if (ev === 'text') r('/api/textack', { method: 'POST', body: { id: d.id } }); });
+    assert.equal((await c('/api/text', { method: 'POST', body: { text: `x${'\u0001'.repeat(9999)}` } })).status, 200);
+  } finally { sse?.destroy(); close(); }
+});
+
+test('text: a page that does not confirm it is reported, not called a success', async () => {
+  const { s, c, close } = await boot();
+  const sse = await openSse(s.receiverPort, () => {});
+  try {
+    const res = await c('/api/text', { method: 'POST', body: { text: 'hi' } });
+    assert.equal(res.status, 504);
+    assert.equal(res.json.error, 'text_not_confirmed');
+    assert.equal(s.state.texts.size, 0);
+  } finally { sse.destroy(); close(); }
+});
+
+test('text: during a call the PC\'s text goes only to the user in the call; closed pages are forgotten', async () => {
+  const OTHER = 'other@example.com';
+  const b = await bootWithCall();
+  b.cfg.allowedUsers.push(OTHER);
+  const got = [];
+  const page = (user) => openSse(b.s.clientPort, async (ev, d) => {
+    if (ev === 'text') { got.push(user); await b.c('/api/textack', { method: 'POST', body: { id: d.id } }); }
+  }, { 'Tailscale-User-Login': user });
+  const pages = [await page(USER), await page(OTHER)];
+  try {
+    assert.equal((await b.r('/api/text', { method: 'POST', body: { text: 'hi' } })).status, 200);
+    await wait(50);
+    assert.deepEqual(got, [USER]);
+    await b.c('/api/hangup', { method: 'POST', body: { id: b.id } });
+    assert.equal((await b.r('/api/text', { method: 'POST', body: { text: 'hi' } })).status, 200);
+    await wait(50);
+    assert.deepEqual(got.slice(1).sort(), [USER, OTHER].sort());
+    pages.forEach((p) => p.destroy());
+    await wait(50);
+    assert.equal(b.s.state.clients.size, 0);
+  } finally { pages.forEach((p) => p.destroy()); b.close(); }
 });
 
 test('the PC window is told the address to open on the client', async () => {

@@ -53,7 +53,7 @@ $suggest = @()
 # The user saved earlier comes first, so running Setup again and pressing Enter changes nothing.
 if (-not $firstTime) {
     try {
-        foreach ($u in @((Get-Content -Raw $Script:ConfigFile | ConvertFrom-Json).allowedUsers)) {
+        foreach ($u in @((Get-Content -Raw -Encoding UTF8 $Script:ConfigFile | ConvertFrom-Json).allowedUsers)) {
             $u = ([string]$u).Trim().ToLower()
             if ($u -and -not (Get-LoginProblem $u $dns) -and ($suggest -notcontains $u)) { $suggest += $u }
         }
@@ -164,7 +164,7 @@ Write-Ok "$($browser.Name) at $($browser.Exe) (uses its own TailMic profile; you
 # ---------------------------------------------------------------- 4. Steam Streaming Microphone
 Write-Step '4/6  Steam Streaming Microphone (the virtual mic games will use)'
 $steamRunning = @(Get-Process -Name steam -ErrorAction SilentlyContinue).Count -gt 0
-$eps = Get-SteamMicEndpoints
+$eps = @(Get-SteamMicEndpoints)
 if ($eps.Count -gt 0) {
     foreach ($e in $eps) { Write-Ok "$($e.FriendlyName)  [$($e.Status)]" }
     if (-not (Show-SteamMicFormatCheck)) { $problems++ }
@@ -206,6 +206,8 @@ if (Test-ServeFunnel $serve $dns $httpsPort) {
 if ($current -and $current -ne $target) {
     Write-Bad "Port $httpsPort on $dns is already used by another Tailscale Serve app ($current)."
     Write-Host "       Pick a free port: edit $Script:ConfigFile, add  ""httpsPort"": 8444  and run Setup again."
+    Write-Host "       Or, if that is TailMic's own old address (you changed clientPort), turn it off with:"
+    Write-Host "         tailscale serve --https=$httpsPort off   then run Setup again."
     exit 1
 }
 if ($current -eq $target) {
